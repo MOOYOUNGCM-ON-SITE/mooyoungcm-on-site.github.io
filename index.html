@@ -1402,7 +1402,7 @@
 <div class="drop" id="drop" hidden>놓으면 자료함에 추가합니다</div>
 <button class="rec-pill" id="rec-pill" type="button" hidden><i class="dot" aria-hidden="true"></i>녹음 중 <span id="rec-pill-t" class="num">0:00</span><span class="go">회의록 보기</span></button>
 
-<script>window.MYCM_TARGET = 'pwa'; window.MYCM_VERSION = '2.8.1';</script>
+<script>window.MYCM_TARGET = 'pwa'; window.MYCM_VERSION = '2.8.3';</script>
 <script src="vendor/earcut.min.js"></script>
 <script src="vendor/pdf.min.js"></script>
 <script>
@@ -11116,6 +11116,60 @@ ${lines}`;
     forget() { S.base = ''; if (S.reach === 'ok') S.reach = null; },
     _state: S
   };
+})();
+
+
+/* ==== src/usage.js ==== */
+/* 본사 대시보드용 (2.8.3): 이 기기에서 문서·도면을 연 횟수를 날짜별로 모아 현장 PC에 알린다.
+ * 파일 이름이나 내용은 보내지 않고 숫자만 보낸다. 현장 PC에 닿지 않으면 모아 두었다가 닿을 때 보낸다. */
+(function () {
+  'use strict';
+  const App = window.App;
+  const KEY = 'usage.open';
+  const p2 = (n) => String(n).padStart(2, '0');
+  const dayKey = (d) => d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate());
+  const load = () => { try { const o = JSON.parse(localStorage.getItem(KEY) || '{}'); return o && typeof o === 'object' && !Array.isArray(o) ? o : {}; } catch (e) { return {}; } };
+  const save = (o) => { try { localStorage.setItem(KEY, JSON.stringify(o)); } catch (e) { /* 저장 못 해도 앱은 그대로 */ } };
+  let timer = 0, busy = false;
+  function add(kind) {
+    const o = load(), k = dayKey(new Date());
+    const d = o[k] && typeof o[k] === 'object' ? o[k] : (o[k] = { doc: 0, dwg: 0 });
+    d[kind] = (+d[kind] || 0) + 1;
+    save(o);
+    clearTimeout(timer); timer = setTimeout(flush, 4000);
+  }
+  async function flush() {
+    if (busy || !App.sync || !App.sync.configured || App.sync.revoked) return;
+    const cut = dayKey(new Date(Date.now() - 13 * 864e5));
+    const o = load(), send = {};
+    for (const k of Object.keys(o)) { if (k < cut) { delete o[k]; continue; } const d = o[k] || {}; if ((+d.doc || 0) + (+d.dwg || 0) > 0) send[k] = { doc: +d.doc || 0, dwg: +d.dwg || 0 }; }
+    save(o);
+    if (!Object.keys(send).length) return;
+    busy = true;
+    try {
+      const r = await App.sync.call('/api/t/usage', { method: 'POST', json: { days: send }, timeout: 15000 });
+      if (r && r.ok) { // 보낸 만큼만 뺀다 (보내는 사이 더 연 것은 남긴다)
+        const now = load();
+        for (const k of Object.keys(send)) { const d = now[k]; if (!d) continue; d.doc = Math.max(0, (+d.doc || 0) - send[k].doc); d.dwg = Math.max(0, (+d.dwg || 0) - send[k].dwg); if (!d.doc && !d.dwg) delete now[k]; }
+        save(now);
+      }
+      // 404: 현장 PC가 2.6.13 이하 → 모아 두기만 한다
+    } catch (e) { /* 닿지 않음: 다음에 */ } finally { busy = false; }
+  }
+  function hook() {
+    for (const [vk, kind] of [['doc', 'doc'], ['drawing', 'dwg']]) {
+      const v = App.views && App.views[vk];
+      if (!v || v.__usage || typeof v.open !== 'function') continue;
+      const orig = v.open;
+      v.open = function () { try { add(kind); } catch (e) { /* 세기 실패는 무시 */ } return orig.apply(this, arguments); };
+      v.__usage = true;
+    }
+  }
+  App.usage = { add, flush };
+  if (document.readyState === 'complete') setTimeout(hook, 0); else window.addEventListener('load', () => hook());
+  setTimeout(() => { hook(); flush(); }, 15000);
+  setInterval(() => { hook(); flush(); }, 10 * 60 * 1000);
+  window.addEventListener('online', () => setTimeout(flush, 3000));
 })();
 
 
